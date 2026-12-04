@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>JS Metal Welding Simulator</title>
+<style>
+  body { background: #1a1a1a; color: #fff; font-family: sans-serif; text-align: center; }
+  canvas { border: 2px solid #555; cursor: crosshair; background: #2b2b2b; }
+</style>
+</head>
+<body>
+  <h3>金属溶接シミュレーター (ドラッグして溶接)</h3>
+  <canvas id="weldCanvas" width="600" height="400"></canvas>
+
+<script>
+const canvas = document.getElementById('weldCanvas');
+const ctx = canvas.getContext('2d');
+
+const COLS = 150;
+const ROWS = 100;
+const CELL_SIZE = 4;
+const MELT_TEMP = 1500;
+
+// 温度グリッドとビード（溶接跡の厚み）グリッド
+let tempGrid = Array.from({ length: ROWS }, () => new Float32Array(COLS).fill(20));
+let beadGrid = Array.from({ length: ROWS }, () => new Float32Array(COLS).fill(0));
+let sparks = [];
+let isWelding = false;
+let mouse = { x: 0, y: 0 };
+
+canvas.addEventListener('mousedown', () => isWelding = true);
+canvas.addEventListener('mouseup', () => isWelding = false);
+canvas.addEventListener('mousemove', e => {
+  const rect = canvas.getBoundingClientRect();
+  mouse.x = Math.floor((e.clientX - rect.left) / CELL_SIZE);
+  mouse.y = Math.floor((e.clientY - rect.top) / CELL_SIZE);
+});
+
+// 温度から黒体放射の色を計算
+function tempToColor(t, bead) {
+  if (t < 400) {
+    // 冷えた金属と溶接ビードの表現
+    const base = 70 + Math.min(bead * 40, 120);
+    return `rgb(${base}, ${base}, ${base + 10})`;
+  }
+  if (t < 900) return `rgb(${Math.floor((t - 400) * 0.5)}, 20, 20)`;
+  if (t < 1300) return `rgb(255, ${Math.floor((t - 900) * 0.5)}, 20)`;
+  return `rgb(255, 255, ${Math.min(255, Math.floor((t - 1300) * 0.8))})`;
+}
+
+// 火花パーティクルの生成
+function spawnSparks(gx, gy) {
+  for (let i = 0; i < 5; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = Math.random() * 4 + 1;
+    sparks.push({
+      x: gx * CELL_SIZE,
+      y: gy * CELL_SIZE,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 1,
+      life: 1.0
+    });
+  }
+}
+
+function update() {
+  // 1. 溶接トーチからの入熱
+  if (isWelding && mouse.x >= 0 && mouse.x < COLS && mouse.y >= 0 && mouse.y < ROWS) {
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const nx = mouse.x + dx;
+        const ny = mouse.y + dy;
+        if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS) {
+          const dist = Math.hypot(dx, dy);
+          if (dist <= 2.2) {
+            tempGrid[ny][nx] = Math.min(3000, tempGrid[ny][nx] + 600 / (dist + 1));
+            if (tempGrid[ny][nx] > MELT_TEMP) {
+              beadGrid[ny][nx] = Math.min(2.5, beadGrid[ny][nx] + 0.15);
+            }
+          }
+        }
+      }
+    }
+    spawnSparks(mouse.x, mouse.y);
+  }
+
+  // 2. 熱拡散と冷却の計算
+  let nextTemp = Array.from({ length: ROWS }, () => new Float32Array(COLS));
+  for (let y = 1; y < ROWS - 1; y++) {
+    for (let x = 1; x < COLS - 1; x++) {
+      const avg = (tempGrid[y-1][x] + tempGrid[y+1][x] + tempGrid[y][x-1] + tempGrid[y][x+1]) * 0.25;
+      // 熱伝導 + 自然冷却
+      nextTemp[y][x] = tempGrid[y][x] + (avg - tempGrid[y][x]) * 0.2 - (tempGrid[y][x] - 20) * 0.015;
+    }
+  }
+  tempGrid = nextTemp;
+
+  // 3. 火花の更新
+  sparks.forEach(s => {
+    s.x += s.vx;
+    s.y += s.vy;
+    s.vy += 0.15; // 重力
+    s.life -= 0.04;
+  });
+  sparks = sparks.filter(s => s.life > 0);
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // 金属グリッドの描画
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      ctx.fillStyle = tempToColor(tempGrid[y][x], beadGrid[y][x]);
+      ctx.fillRect(x * CELL_SIZE, y * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+    }
+  }
+
+  // 火花の描画
+  sparks.forEach(s => {
+    ctx.fillStyle = `rgba(255, 220, 100, ${s.life})`;
+    ctx.fillRect(s.x, s.y, 2, 2);
+  });
+
+  // アーク光のフレア
+  if (isWelding) {
+    const grad = ctx.createRadialGradient(
+      mouse.x * CELL_SIZE, mouse.y * CELL_SIZE, 2,
+      mouse.x * CELL_SIZE, mouse.y * CELL_SIZE, 40
+    );
+    grad.addColorStop(0, 'rgba(200, 230, 255, 0.9)');
+    grad.addColorStop(1, 'rgba(100, 180, 255, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(mouse.x * CELL_SIZE, mouse.y * CELL_SIZE, 40, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
